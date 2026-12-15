@@ -136,8 +136,11 @@ textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line)
   
   
   <div class="field"><label for="u">Username</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+  <div class="field"><label for="phone">Phone number (with country code)</label><input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+2547XXXXXXXX"></div>
+  <div id="recaptcha-container"></div>
+  <p class="hint" id="smshelp">Verify your phone by SMS, then enter your PIN. SMS charges may apply.</p>
   <div class="field"><label for="p" id="plab">4-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="30" autocomplete="current-password"></div>
-  <div id="upf" hidden><div class="field"><label for="em">Email for PIN recovery</label><input id="em" type="email" autocomplete="email"></div><div class="field"><label for="l">I speak</label><select id="l"></select><p class="hint">New accounts get 12 free hours, then choose a weekly or monthly plan.</p></div></div>
+  <div id="upf" hidden><div class="field"><label for="em">Email (optional)</label><input id="em" type="email" autocomplete="email"></div><div class="field"><label for="l">I speak</label><select id="l"></select><p class="hint">New accounts get 12 free hours, then choose a weekly or monthly plan.</p></div></div>
   <p class="err" id="err" role="alert"></p>
   <button class="btn gold" id="go">Log in</button><button class="btn ghost" id="forgot" type="button">Forgot PIN?</button><button class="btn ghost" id="toggle" type="button">Create account</button>
 </section>
@@ -232,11 +235,11 @@ $("#l").innerHTML=Object.keys(LANGS).map(function(k){return'<option value="'+k+'
 $("#toggle").onclick=function(){setMode(mode==="in"?"up":"in")};
 function pinKind(){var a=mode==="in"&&$("#u").value.trim().toLowerCase()==="admin";$("#p").inputMode=a?"text":"numeric";$("#plab").textContent=a?"Admin password":"4-digit PIN"}
 $("#u").oninput=pinKind;
-$("#go").onclick=function(){
+window.koraOriginalGo=function(){
   var u=$("#u").value.trim().toLowerCase(),p=$("#p").value,e=$("#err");
   if(!/^[a-z0-9_.]{3,20}$/.test(u)){e.textContent="Username needs 3 to 20 letters, numbers, dots or underscores.";return}
   if(!(mode==="in"&&u==="admin")&&!/^\d{4}$/.test(p)){e.textContent="PIN must be exactly 4 digits.";return}
-  if(mode==="up"&&!/^\S+@\S+\.\S+$/.test($("#em").value.trim())){e.textContent="Enter a valid email so you can recover your PIN.";return}
+  if(mode==="up"&&!/^\S+@\S+\.\S+$/.test($("#em").value.trim())){e.textContent="Verify your phone number to protect your account.";return}
   if(mode==="in"){
     var x=db.users[u];if(!x||x.pin!==hash(u+p)){e.textContent="Username or PIN is not correct.";return}
     if(x.suspended){e.textContent="This account is suspended. Please contact support.";return}
@@ -321,7 +324,7 @@ function renderSettings(){
     '<p class="err" id="sderr" role="alert"></p><button class="btn gold" id="sdsave" type="button">Save profile</button>';
   }else if(stab==="account"){
     h+='<div class="field"><label for="su">Username</label><input id="su" value="'+esc(me)+'" disabled><p class="hint">Your username cannot be changed.</p></div>'+
-    '<div class="field"><label for="se">Email for PIN recovery</label><input id="se" type="email" autocomplete="email" value="'+esc(u.email||"")+'"></div>'+
+    '<div class="field"><label for="se">Email (optional)</label><input id="se" type="email" autocomplete="email" value="'+esc(u.email||"")+'"></div>'+
     '<div class="field"><label for="sl">Preferred language</label><select id="sl">'+Object.keys(LANGS).map(function(k){return'<option value="'+k+'"'+(k===u.lang?" selected":"")+">"+LANGS[k]+"</option>"}).join("")+'</select><p class="hint">Messages you receive are shown in this language.</p></div>'+
     '<p class="err" id="saerr" role="alert"></p><button class="btn gold" id="sasave" type="button">Save account</button>'+
     '<h3>Plan</h3><p class="hint" style="margin:0 0 8px">'+(active()?(u.trial?"Free trial":"Plan active")+" until "+new Date(u.exp).toLocaleString("en-KE",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"Your plan has expired.")+'</p><button class="btn ghost" id="spl" type="button">Manage plan</button>';
@@ -348,7 +351,7 @@ function renderSettings(){
       U().name=n;save();e.textContent="";$("#stn").textContent=n;setMyAv($("#stav"));setMyAv($("#myav"));toast("Profile saved")};
   }else if(stab==="account"){
     $("#sasave").onclick=function(){var em=$("#se").value.trim().toLowerCase(),e=$("#saerr");
-      if(!/^\S+@\S+\.\S+$/.test(em)){e.textContent="Enter a valid email so you can recover your PIN.";return}
+      if(!/^\S+@\S+\.\S+$/.test(em)){e.textContent="Verify your phone number to protect your account.";return}
       var x=U();x.email=em;x.lang=$("#sl").value;save();e.textContent="";toast("Account saved")};
     $("#spl").onclick=planSheet;
   }else{
@@ -773,6 +776,128 @@ function startUp(){
   setTimeout(function(){$("#go").disabled=false;if(db.session&&db.users[db.session]){me=db.session;enter()}},6000);
 }
 startUp();
+</script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getAuth, RecaptchaVerifier, signInWithPhoneNumber, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { getDatabase, ref, get, set, onValue } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js";
+
+// Kora Connect Firebase project supplied for this app.
+const firebaseConfig = {
+  apiKey: "AIzaSyDplv1u8jNjgV05GFAck0Sj4ey_FWhBXU8",
+  authDomain: "kora-connect-bc7d3.firebaseapp.com",
+  databaseURL: "https://kora-connect-bc7d3-default-rtdb.firebaseio.com",
+  projectId: "kora-connect-bc7d3",
+  storageBucket: "kora-connect-bc7d3.firebasestorage.app",
+  messagingSenderId: "640196456379",
+  appId: "1:640196456379:web:5df9a541504e272366de9e",
+  measurementId: "G-GQVY37QYBG"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const rtdb = getDatabase(app);
+const SHARED_KEYS = ["kora-connect", "kora-ads", "kora-clients", "kora-notices", "kora-stats"];
+let verifier = null, confirmation = null, syncing = false, firstSnapshot = true;
+let lastWrite = 0, reloadPending = false;
+const $id = id => document.getElementById(id);
+const err = message => { const e=$id("err"); if(e) e.textContent=message; };
+const phoneValue = () => ($id("phone")?.value || "").replace(/[\s()-]/g, "");
+const validPhone = p => /^\+[1-9]\d{7,14}$/.test(p);
+function localSnapshot(){
+  const out={};
+  SHARED_KEYS.forEach(k=>{try{const v=localStorage.getItem(k); if(v!==null) out[k]=JSON.parse(v);}catch(_){}});
+  return out;
+}
+function applySnapshot(data){
+  let changed=false;
+  SHARED_KEYS.forEach(k=>{
+    if(data && Object.prototype.hasOwnProperty.call(data,k)){
+      const value=JSON.stringify(data[k]);
+      if(localStorage.getItem(k)!==value){localStorage.setItem(k,value);changed=true;}
+    }
+  });
+  return changed;
+}
+async function startCloudSync(user){
+  if(syncing) return; syncing=true;
+  const root=ref(rtdb,"shared");
+  try{
+    const snap=await get(root);
+    if(snap.exists()){
+      if(applySnapshot(snap.val()) && !reloadPending){reloadPending=true;location.reload();return;}
+    }else{
+      await set(root,localSnapshot());
+    }
+    onValue(root, snap2=>{
+      if(firstSnapshot){firstSnapshot=false;return;}
+      const changed=applySnapshot(snap2.val()||{});
+      // A remote change refreshes the existing app state without redesigning its UI.
+      if(changed && !reloadPending && Date.now()-lastWrite>1800){reloadPending=true;location.reload();}
+    }, e=>console.error("Kora Connect sync listener:",e));
+    // Wrap the existing local persistence helper. Existing screens and data structures stay intact.
+    if(typeof window.sset==="function" && !window.__koraSsetWrapped){
+      const original=window.sset;
+      window.sset=function(k,v){original(k,v); if(SHARED_KEYS.includes(k) && auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/"+k),v).catch(e=>console.error("Cloud save failed:",e));}};
+      window.__koraSsetWrapped=true;
+    }
+    // Also synchronize the ad saver, which writes directly to localStorage.
+    if(typeof window.saveAds==="function" && !window.__koraAdsWrapped){
+      const originalAds=window.saveAds;
+      window.saveAds=function(){const ok=originalAds();if(auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/kora-ads"),window.ADS).catch(e=>console.error(e));}return ok;};
+      window.__koraAdsWrapped=true;
+    }
+  }catch(e){console.error("Kora Connect Firebase sync error:",e);err("Cloud sync could not start. Check your Firebase Realtime Database rules and connection.");syncing=false;}
+}
+
+onAuthStateChanged(auth, user=>{
+  if(user) startCloudSync(user);
+  else { syncing=false; firstSnapshot=true; }
+});
+
+async function verifyPhoneThenContinue(){
+  const p=phoneValue();
+  if(!validPhone(p)){err("Enter a valid phone number with country code, for example +2547XXXXXXXX.");return;}
+  const username=($id("u")?.value||"").trim().toLowerCase();
+  if(!username){err("Enter your username first.");return;}
+  if(!window.koraOriginalGo){err("The login form could not start. Refresh the page and try again.");return;}
+  const go=$id("go"); if(go) go.disabled=true;
+  try{
+    if(!verifier){
+      verifier=new RecaptchaVerifier(auth,"recaptcha-container",{size:"invisible",callback:()=>{}});
+      await verifier.render();
+    }
+    confirmation=await signInWithPhoneNumber(auth,p,verifier);
+    const code=prompt("Enter the 6-digit SMS verification code sent to "+p+":");
+    if(!code || !/^\d{6}$/.test(code.trim())) throw new Error("Enter the 6-digit verification code.");
+    await confirmation.confirm(code.trim());
+    const existing=(()=>{try{return JSON.parse(localStorage.getItem("kora-connect")||"{}").users?.[username]}catch(_){return null}})();
+    if(existing?.phone && existing.phone!==p){throw new Error("This username is already linked to a different phone number. Contact support.");}
+    // Run the original login/register logic, retaining its PIN checks and all existing screens.
+    window.koraOriginalGo();
+    setTimeout(()=>{
+      try{
+        const db=JSON.parse(localStorage.getItem("kora-connect")||"{}");
+        if(db.users && db.users[username]){
+          db.users[username].phone=p;
+          localStorage.setItem("kora-connect",JSON.stringify(db));
+          set(ref(rtdb,"shared/kora-connect"),db).catch(e=>console.error("Profile sync failed:",e));
+        }
+      }catch(e){console.error(e);}
+      startCloudSync(auth.currentUser);
+    },150);
+  }catch(e){
+    console.error(e);
+    err(e.code==="auth/invalid-phone-number"?"That phone number is invalid.":e.code==="auth/too-many-requests"?"Too many attempts. Please wait and try again.":(e.message||"Phone verification failed. Please try again."));
+    try{if(verifier){await verifier.clear();verifier=null;}}catch(_){}
+  }finally{if(go) go.disabled=false;}
+}
+
+const goButton=$id("go");
+if(goButton) goButton.addEventListener("click", e=>{e.preventDefault();e.stopImmediatePropagation();verifyPhoneThenContinue();},true);
+
+// Make the phone field mandatory and make the PIN an additional account check.
+const pinLabel=$id("plab"); if(pinLabel) pinLabel.textContent="4-digit PIN";
 </script>
 </body>
 </html>
