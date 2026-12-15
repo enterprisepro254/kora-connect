@@ -859,8 +859,20 @@ async function verifyPhoneThenContinue(){
   const p=phoneValue();
   if(!validPhone(p)){err("Enter a valid phone number with country code, for example +2547XXXXXXXX.");return;}
   const username=($id("u")?.value||"").trim().toLowerCase();
+  const pin=$id("p")?.value||"";
   if(!username){err("Enter your username first.");return;}
   if(!window.koraOriginalGo){err("The login form could not start. Refresh the page and try again.");return;}
+  // Check the existing username/PIN before sending an SMS or linking a phone.
+  const isLogin=($id("go")?.textContent||"").trim().toLowerCase()==="log in";
+  if(isLogin){
+    let profile=null;
+    try{profile=JSON.parse(localStorage.getItem("kora-connect")||"{}").users?.[username]||null;}catch(_){}
+    if(!profile || !window.hash || profile.pin!==window.hash(username+pin)){
+      err("Username or PIN is not correct.");return;
+    }
+    if(profile.suspended){err("This account is suspended. Please contact support.");return;}
+    if(profile.phone && profile.phone!==p){err("This username is already linked to a different phone number. Contact support.");return;}
+  }
   const go=$id("go"); if(go) go.disabled=true;
   try{
     if(!verifier){
@@ -878,7 +890,8 @@ async function verifyPhoneThenContinue(){
     setTimeout(()=>{
       try{
         const db=JSON.parse(localStorage.getItem("kora-connect")||"{}");
-        if(db.users && db.users[username]){
+        // Only attach the verified number after the original username/PIN login succeeded.
+        if(db.session===username && db.users && db.users[username]){
           db.users[username].phone=p;
           localStorage.setItem("kora-connect",JSON.stringify(db));
           set(ref(rtdb,"shared/kora-connect"),db).catch(e=>console.error("Profile sync failed:",e));
@@ -898,6 +911,14 @@ if(goButton) goButton.addEventListener("click", e=>{e.preventDefault();e.stopImm
 
 // Make the phone field mandatory and make the PIN an additional account check.
 const pinLabel=$id("plab"); if(pinLabel) pinLabel.textContent="4-digit PIN";
+
+// Pre-fill Matthew's supplied phone number when his existing username is entered.
+const usernameField=$id("u"), phoneField=$id("phone");
+if(usernameField && phoneField){
+  usernameField.addEventListener("input",()=>{
+    if(usernameField.value.trim().toLowerCase()==="matthew") phoneField.value="+254725603634";
+  });
+}
 </script>
 </body>
 </html>
