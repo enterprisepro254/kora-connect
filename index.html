@@ -118,6 +118,9 @@ textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line)
 .sheet>div{background:var(--surface);width:100%;padding:20px 18px calc(20px + env(safe-area-inset-bottom,0px));border-radius:18px 18px 0 0;max-height:90%;overflow:auto;display:flex;flex-direction:column;gap:10px}
 .toast{position:absolute;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:99px;font-weight:600;z-index:8;display:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+#sms-code-panel{margin-top:8px;padding:12px;border:1px solid var(--line,#d9e1dd);border-radius:12px;background:rgba(255,255,255,.55)}
+#sms-code-panel[hidden]{display:none!important}
+#go:disabled,#verify-code:disabled{opacity:.72;cursor:wait}
 </style>
 </head>
 <body>
@@ -138,9 +141,14 @@ textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line)
   <div class="field"><label for="u" id="ulab">Username or phone number</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username or +2547XXXXXXXX"></div>
   <div class="field"><label for="phone" id="phonelab">Phone number (first-time registration)</label><input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+2547XXXXXXXX"></div>
   <div id="recaptcha-container"></div>
-  <p class="hint" id="smshelp">Verify your phone by SMS, then enter your PIN. SMS charges may apply.</p>
+  <div id="sms-code-panel" hidden>
+    <div class="field"><label for="sms-code">SMS verification code</label><input id="sms-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Enter 6-digit code"></div>
+    <p class="hint">Enter the code sent to your phone number.</p>
+    <button class="btn gold" id="verify-code" type="button">Verify code</button>
+  </div>
+  <p class="hint" id="smshelp">First-time users verify their phone, then choose a username and PIN. Returning users can enter their username or phone number.</p>
   <div class="field"><label for="p" id="plab">4-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="30" autocomplete="current-password"></div>
-  <div id="upf" hidden><div class="field"><label for="em">Email (optional)</label><input id="em" type="email" autocomplete="email"></div><div class="field"><label for="l">I speak</label><select id="l"></select><p class="hint">New accounts get 12 free hours, then choose a weekly or monthly plan.</p></div></div>
+  <div id="upf" hidden><div class="field"><label for="newuser">Choose username</label><input id="newuser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Choose a username"></div><div class="field"><label for="em">Email (optional)</label><input id="em" type="email" autocomplete="email"></div><div class="field"><label for="l">I speak</label><select id="l"></select><p class="hint">New accounts get 12 free hours, then choose a weekly or monthly plan.</p></div></div>
   <p class="err" id="err" role="alert"></p>
   <button class="btn gold" id="go">Log in</button><button class="btn ghost" id="forgot" type="button">Forgot PIN?</button><button class="btn ghost" id="toggle" type="button">Create account</button>
 </section>
@@ -799,7 +807,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const rtdb = getDatabase(app);
 const SHARED_KEYS = ["kora-connect", "kora-ads", "kora-clients", "kora-notices", "kora-stats"];
-let verifier = null, confirmation = null, syncing = false, firstSnapshot = true;
+let verifier = null, confirmation = null, syncing = false, syncPromise = null, firstSnapshot = true;
 let lastWrite = 0, reloadPending = false;
 const $id = id => document.getElementById(id);
 const err = message => { const e=$id("err"); if(e) e.textContent=message; };
@@ -821,34 +829,41 @@ function applySnapshot(data){
   return changed;
 }
 async function startCloudSync(user){
-  if(syncing) return; syncing=true;
-  const root=ref(rtdb,"shared");
-  try{
-    const snap=await get(root);
-    if(snap.exists()){
-      if(applySnapshot(snap.val()) && !reloadPending){reloadPending=true;location.reload();return;}
-    }else{
-      await set(root,localSnapshot());
+  if(syncPromise) return syncPromise;
+  if(syncing) return;
+  syncing=true;
+  syncPromise=(async()=>{
+    const root=ref(rtdb,"shared");
+    try{
+      const snap=await get(root);
+      if(snap.exists()){
+        if(applySnapshot(snap.val()) && !reloadPending){reloadPending=true;location.reload();return;}
+      }else{
+        await set(root,localSnapshot());
+      }
+      onValue(root, snap2=>{
+        if(firstSnapshot){firstSnapshot=false;return;}
+        const changed=applySnapshot(snap2.val()||{});
+        if(changed && !reloadPending && Date.now()-lastWrite>1800){reloadPending=true;location.reload();}
+      }, e=>console.error("Kora Connect sync listener:",e));
+      if(typeof window.sset==="function" && !window.__koraSsetWrapped){
+        const original=window.sset;
+        window.sset=function(k,v){original(k,v);if(SHARED_KEYS.includes(k)&&auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/"+k),v).catch(e=>console.error("Cloud save failed:",e));}};
+        window.__koraSsetWrapped=true;
+      }
+      if(typeof window.saveAds==="function" && !window.__koraAdsWrapped){
+        const originalAds=window.saveAds;
+        window.saveAds=function(){const ok=originalAds();if(auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/kora-ads"),window.ADS).catch(e=>console.error(e));}return ok;};
+        window.__koraAdsWrapped=true;
+      }
+    }catch(e){
+      console.error("Kora Connect Firebase sync error:",e);
+      err("Cloud sync could not start. Check your Firebase Realtime Database rules and connection.");
+      syncing=false;
+      throw e;
     }
-    onValue(root, snap2=>{
-      if(firstSnapshot){firstSnapshot=false;return;}
-      const changed=applySnapshot(snap2.val()||{});
-      // A remote change refreshes the existing app state without redesigning its UI.
-      if(changed && !reloadPending && Date.now()-lastWrite>1800){reloadPending=true;location.reload();}
-    }, e=>console.error("Kora Connect sync listener:",e));
-    // Wrap the existing local persistence helper. Existing screens and data structures stay intact.
-    if(typeof window.sset==="function" && !window.__koraSsetWrapped){
-      const original=window.sset;
-      window.sset=function(k,v){original(k,v); if(SHARED_KEYS.includes(k) && auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/"+k),v).catch(e=>console.error("Cloud save failed:",e));}};
-      window.__koraSsetWrapped=true;
-    }
-    // Also synchronize the ad saver, which writes directly to localStorage.
-    if(typeof window.saveAds==="function" && !window.__koraAdsWrapped){
-      const originalAds=window.saveAds;
-      window.saveAds=function(){const ok=originalAds();if(auth.currentUser){lastWrite=Date.now();set(ref(rtdb,"shared/kora-ads"),window.ADS).catch(e=>console.error(e));}return ok;};
-      window.__koraAdsWrapped=true;
-    }
-  }catch(e){console.error("Kora Connect Firebase sync error:",e);err("Cloud sync could not start. Check your Firebase Realtime Database rules and connection.");syncing=false;}
+  })();
+  try{return await syncPromise;}finally{syncPromise=null;}
 }
 
 onAuthStateChanged(auth, user=>{
@@ -864,88 +879,116 @@ function normalizePhone(value){
 }
 function readLocalDb(){try{return JSON.parse(localStorage.getItem("kora-connect")||"{}")}catch(_){return {users:{}}}}
 function findUserByPhone(p){const users=readLocalDb().users||{};return Object.keys(users).find(k=>normalizePhone(users[k].phone)===p)||null;}
-async function verifyPhoneThenContinue(){
+let pendingPhone = "", pendingUsername = "", pendingRegister = false;
+function setBusy(busy, label){
+  const go=$id("go");
+  if(go){if(!go.dataset.originalLabel)go.dataset.originalLabel=go.textContent;go.disabled=busy;go.textContent=busy?(label||"Signing in…"):go.dataset.originalLabel;}
+  const verify=$id("verify-code");
+  if(verify){verify.disabled=busy;verify.textContent=busy?"Verifying…":"Verify code";}
+}
+function showCodePanel(show){
+  const panel=$id("sms-code-panel");
+  if(panel)panel.hidden=!show;
+  if($id("sms-code"))$id("sms-code").value="";
+}
+async function beginPhoneFlow(){
   const go=$id("go"), isRegister=($id("go")?.textContent||"").trim().toLowerCase()==="create account";
   const entered=($id("u")?.value||"").trim();
-  let username=entered.toLowerCase(), p="";
+  let username=entered.toLowerCase(), phone="";
+  err("");
   if(isRegister){
-    p=normalizePhone(phoneValue()||entered);
-    if(!validPhone(p)){err("For your first registration, enter your phone number, for example 0725603634.");return;}
-    if(!/^\d{4}$/.test($id("p")?.value||"")){err("Choose a 4-digit PIN before continuing.");return;}
+    phone=normalizePhone(phoneValue());
+    username=($id("newuser")?.value||"").trim().toLowerCase();
+    if(!validPhone(phone)){err("Enter a valid phone number, for example 0725603634.");return;}
+    if(!/^[a-z0-9_.]{3,20}$/.test(username)){err("Choose a username with 3–20 letters, numbers, dots or underscores.");return;}
+    if(!/^\d{4}$/.test($id("p")?.value||"")){err("PIN must be exactly 4 digits.");return;}
+    if(readLocalDb().users?.[username]){err("That username is already taken. Choose another.");return;}
   }else{
     if(!entered){err("Enter your username or phone number.");return;}
     if(/^\+?\d[\d\s()-]{7,}$/.test(entered)){
-      p=normalizePhone(entered);
-      if(!validPhone(p)){err("Enter a valid Kenyan phone number, such as 0725603634.");return;}
-      username=findUserByPhone(p)||"";
+      phone=normalizePhone(entered);
+      if(!validPhone(phone)){err("Enter a valid phone number, such as 0725603634.");return;}
+      // A phone number can be resolved after SMS authentication downloads the shared account data.
+      username=findUserByPhone(phone)||"";
     }else{
       if(!/^[a-z0-9_.]{3,20}$/.test(username)){err("Enter a valid username or phone number.");return;}
       const profile=readLocalDb().users?.[username];
-      p=normalizePhone(profile?.phone|| (username==="matthew"?"+254725603634":""));
-      if(!validPhone(p)){err("This account has no verified phone number yet. Use the phone number used at registration or contact support.");return;}
+      phone=normalizePhone(profile?.phone||(username==="matthew"?"+254725603634":""));
+      if(!validPhone(phone)){err("This username is not linked to a phone number on this device. Sign in with the registered phone number first.");return;}
     }
-  }
-  if(!window.koraOriginalGo){err("The login form could not start. Refresh the page and try again.");return;}
-  if(!isRegister && username){
-    const profile=readLocalDb().users?.[username];
-    if(profile && profile.pin!==window.hash(username+($id("p")?.value||""))){err("Username or PIN is not correct.");return;}
+    const profile=username?readLocalDb().users?.[username]:null;
+    if(profile && profile.pin!==window.hash(username+($id("p")?.value||""))){err("Incorrect username/phone number or PIN. Please try again.");return;}
     if(profile?.suspended){err("This account is suspended. Please contact support.");return;}
+    if(!/^\d{4}$/.test($id("p")?.value||"")){err("Enter your 4-digit PIN.");return;}
   }
-  if(go)go.disabled=true;
+  if(!window.koraOriginalGo){err("Login could not start. Refresh the page and try again.");return;}
+  pendingPhone=phone;pendingUsername=username;pendingRegister=isRegister;
+  setBusy(true,isRegister?"Sending code…":"Signing in…");
   try{
     if(!verifier){verifier=new RecaptchaVerifier(auth,"recaptcha-container",{size:"invisible",callback:()=>{}});await verifier.render();}
-    confirmation=await signInWithPhoneNumber(auth,p,verifier);
-    const code=prompt("Enter the 6-digit SMS verification code sent to "+p+":");
-    if(!code||!/^[0-9]{6}$/.test(code.trim()))throw new Error("Enter the 6-digit verification code.");
-    await confirmation.confirm(code.trim());
-    // Pull this account's cloud data after Firebase authentication, so a new device can resolve it.
+    confirmation=await signInWithPhoneNumber(auth,phone,verifier);
+    showCodePanel(true);
+    err("A verification code has been sent to "+phone+".");
+    setBusy(false);
+    if(go)go.hidden=true;
+  }catch(e){
+    console.error("Phone sign-in start failed:",e);
+    err(e.code==="auth/invalid-phone-number"?"That phone number is invalid.":e.code==="auth/too-many-requests"?"Too many attempts. Please wait and try again.":e.code==="auth/operation-not-allowed"?"Phone sign-in is not enabled in Firebase Authentication.":(e.message||"Could not send the SMS code. Please try again."));
+    setBusy(false);
+    try{if(verifier){await verifier.clear();verifier=null;}}catch(_){}
+  }
+}
+async function finishPhoneFlow(){
+  const code=($id("sms-code")?.value||"").trim();
+  if(!confirmation){err("Request a new SMS code first.");return;}
+  if(!/^\d{6}$/.test(code)){err("Enter the 6-digit SMS verification code.");return;}
+  setBusy(true);err("");
+  try{
+    await confirmation.confirm(code);
     await startCloudSync(auth.currentUser);
-    let db=readLocalDb();
-    if(isRegister){
-      const chosen=prompt("Phone verified. Choose your username (3–20 letters, numbers, dots or underscores):");
-      if(!chosen)throw new Error("Choose a username to finish registration.");
-      username=chosen.trim().toLowerCase();
-      if(!/^[a-z0-9_.]{3,20}$/.test(username))throw new Error("Username needs 3 to 20 letters, numbers, dots or underscores.");
-      db=readLocalDb();
-      if(db.users?.[username])throw new Error("That username is already taken. Try another.");
+    let db=readLocalDb(), username=pendingUsername;
+    if(pendingRegister){
+      if(db.users?.[username])throw new Error("That username is already registered. Choose another.");
       $id("u").value=username;
-      if($id("em"))$id("em").value="";
       window.koraOriginalGo();
+      db=readLocalDb();
+      if(db.users?.[username]){
+        db.users[username].phone=pendingPhone;
+        localStorage.setItem("kora-connect",JSON.stringify(db));
+        await set(ref(rtdb,"shared/kora-connect"),db);
+      }
     }else{
-      // If the user typed a phone number, resolve the matching username from synced profiles.
-      if(!username)username=findUserByPhone(p)||"";
-      if(!username)throw new Error("No account is registered with this phone number. Choose Create account to register.");
+      if(!username)username=findUserByPhone(pendingPhone)||(pendingPhone==="+254725603634"?"matthew":"");
       db=readLocalDb();
       const profile=db.users?.[username];
-      if(!profile)throw new Error("Account data could not be found. Please try again after syncing.");
-      if(profile.pin!==window.hash(username+($id("p")?.value||"")))throw new Error("Username or PIN is not correct.");
+      if(!profile || profile.pin!==window.hash(username+($id("p")?.value||"")))throw new Error("Incorrect username/phone number or PIN. Please check your details.");
       if(profile.suspended)throw new Error("This account is suspended. Please contact support.");
+      profile.phone=pendingPhone;
+      localStorage.setItem("kora-connect",JSON.stringify(db));
       $id("u").value=username;
       window.koraOriginalGo();
+      await set(ref(rtdb,"shared/kora-connect"),readLocalDb());
     }
-    setTimeout(()=>{
-      try{
-        const latest=readLocalDb();
-        if(latest.session===username&&latest.users?.[username]){
-          latest.users[username].phone=p;
-          localStorage.setItem("kora-connect",JSON.stringify(latest));
-          set(ref(rtdb,"shared/kora-connect"),latest).catch(e=>console.error("Profile sync failed:",e));
-        }
-      }catch(e){console.error(e);}
-      startCloudSync(auth.currentUser);
-    },200);
+    showCodePanel(false);
+    if($id("go"))$id("go").hidden=false;
+    if($id("p"))$id("p").value="";
+    confirmation=null;
+    setBusy(false);
+    startCloudSync(auth.currentUser);
   }catch(e){
-    console.error(e);
-    err(e.code==="auth/invalid-phone-number"?"That phone number is invalid.":e.code==="auth/too-many-requests"?"Too many attempts. Please wait and try again.":(e.message||"Phone verification failed. Please try again."));
-    try{if(verifier){await verifier.clear();verifier=null;}}catch(_){}
-  }finally{if(go)go.disabled=false;}
+    console.error("SMS verification/login failed:",e);
+    err(e.code==="auth/invalid-verification-code"?"Incorrect verification code. Please check it and try again.":e.code==="auth/code-expired"?"That code has expired. Request a new code.":(e.message||"Sign-in failed. Please check your details and try again."));
+    setBusy(false);
+  }
 }
-
 const goButton=$id("go");
-if(goButton) goButton.addEventListener("click", e=>{e.preventDefault();e.stopImmediatePropagation();verifyPhoneThenContinue();},true);
-
-// Make the phone field mandatory and make the PIN an additional account check.
+if(goButton)goButton.addEventListener("click",e=>{e.preventDefault();e.stopImmediatePropagation();beginPhoneFlow();},true);
+const verifyButton=$id("verify-code");
+if(verifyButton)verifyButton.addEventListener("click",e=>{e.preventDefault();finishPhoneFlow();});
+// Keep the existing interface; SMS verification authorizes cloud access.
 const pinLabel=$id("plab"); if(pinLabel) pinLabel.textContent="4-digit PIN";
+const modeToggle=$id("toggle");
+if(modeToggle)modeToggle.addEventListener("click",()=>{showCodePanel(false);if($id("go"))$id("go").hidden=false;confirmation=null;},{capture:true});
 
 </script>
 </body>
