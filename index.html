@@ -135,8 +135,8 @@ textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line)
   <div class="logo"><svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#F2B134"/><path d="M12 29V13M17 29V10M23 29V10M28 29V13M12 13Q20 20 28 13" stroke="#6D3FC9" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><span class="brand">Kora Connect</span></div>
   
   
-  <div class="field"><label for="u">Username</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
-  <div class="field"><label for="phone">Phone number (with country code)</label><input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+2547XXXXXXXX"></div>
+  <div class="field"><label for="u" id="ulab">Username or phone number</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username or +2547XXXXXXXX"></div>
+  <div class="field"><label for="phone" id="phonelab">Phone number (first-time registration)</label><input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+2547XXXXXXXX"></div>
   <div id="recaptcha-container"></div>
   <p class="hint" id="smshelp">Verify your phone by SMS, then enter your PIN. SMS charges may apply.</p>
   <div class="field"><label for="p" id="plab">4-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="30" autocomplete="current-password"></div>
@@ -230,6 +230,7 @@ function billboard(){
 function authScreen(){show("auth");setMode("in")}
 function setMode(m){mode=m;$("#toggle").textContent=m==="in"?"Create account":"I already have an account";
   $("#upf").hidden=m==="in";$("#forgot").hidden=m!=="in";$("#go").textContent=m==="in"?"Log in":"Create account";$("#err").textContent="";
+  $("#u").parentElement.hidden=m==="up";$("#phone").parentElement.hidden=m==="in";
   $("#p").autocomplete=m==="in"?"current-password":"new-password";pinKind()}
 $("#l").innerHTML=Object.keys(LANGS).map(function(k){return'<option value="'+k+'">'+LANGS[k]+"</option>"}).join("");
 $("#toggle").onclick=function(){setMode(mode==="in"?"up":"in")};
@@ -239,7 +240,7 @@ window.koraOriginalGo=function(){
   var u=$("#u").value.trim().toLowerCase(),p=$("#p").value,e=$("#err");
   if(!/^[a-z0-9_.]{3,20}$/.test(u)){e.textContent="Username needs 3 to 20 letters, numbers, dots or underscores.";return}
   if(!(mode==="in"&&u==="admin")&&!/^\d{4}$/.test(p)){e.textContent="PIN must be exactly 4 digits.";return}
-  if(mode==="up"&&!/^\S+@\S+\.\S+$/.test($("#em").value.trim())){e.textContent="Verify your phone number to protect your account.";return}
+  
   if(mode==="in"){
     var x=db.users[u];if(!x||x.pin!==hash(u+p)){e.textContent="Username or PIN is not correct.";return}
     if(x.suspended){e.textContent="This account is suspended. Please contact support.";return}
@@ -855,55 +856,89 @@ onAuthStateChanged(auth, user=>{
   else { syncing=false; firstSnapshot=true; }
 });
 
+function normalizePhone(value){
+  let p=(value||"").replace(/[\s()-]/g,"");
+  if(/^0[17]\d{8}$/.test(p)) p="+254"+p.slice(1);
+  else if(/^254[17]\d{8}$/.test(p)) p="+"+p;
+  return p;
+}
+function readLocalDb(){try{return JSON.parse(localStorage.getItem("kora-connect")||"{}")}catch(_){return {users:{}}}}
+function findUserByPhone(p){const users=readLocalDb().users||{};return Object.keys(users).find(k=>normalizePhone(users[k].phone)===p)||null;}
 async function verifyPhoneThenContinue(){
-  const p=phoneValue();
-  if(!validPhone(p)){err("Enter a valid phone number with country code, for example +2547XXXXXXXX.");return;}
-  const username=($id("u")?.value||"").trim().toLowerCase();
-  const pin=$id("p")?.value||"";
-  if(!username){err("Enter your username first.");return;}
-  if(!window.koraOriginalGo){err("The login form could not start. Refresh the page and try again.");return;}
-  // Check the existing username/PIN before sending an SMS or linking a phone.
-  const isLogin=($id("go")?.textContent||"").trim().toLowerCase()==="log in";
-  if(isLogin){
-    let profile=null;
-    try{profile=JSON.parse(localStorage.getItem("kora-connect")||"{}").users?.[username]||null;}catch(_){}
-    if(!profile || !window.hash || profile.pin!==window.hash(username+pin)){
-      err("Username or PIN is not correct.");return;
+  const go=$id("go"), isRegister=($id("go")?.textContent||"").trim().toLowerCase()==="create account";
+  const entered=($id("u")?.value||"").trim();
+  let username=entered.toLowerCase(), p="";
+  if(isRegister){
+    p=normalizePhone(phoneValue()||entered);
+    if(!validPhone(p)){err("For your first registration, enter your phone number, for example 0725603634.");return;}
+    if(!/^\d{4}$/.test($id("p")?.value||"")){err("Choose a 4-digit PIN before continuing.");return;}
+  }else{
+    if(!entered){err("Enter your username or phone number.");return;}
+    if(/^\+?\d[\d\s()-]{7,}$/.test(entered)){
+      p=normalizePhone(entered);
+      if(!validPhone(p)){err("Enter a valid Kenyan phone number, such as 0725603634.");return;}
+      username=findUserByPhone(p)||"";
+    }else{
+      if(!/^[a-z0-9_.]{3,20}$/.test(username)){err("Enter a valid username or phone number.");return;}
+      const profile=readLocalDb().users?.[username];
+      p=normalizePhone(profile?.phone|| (username==="matthew"?"+254725603634":""));
+      if(!validPhone(p)){err("This account has no verified phone number yet. Use the phone number used at registration or contact support.");return;}
     }
-    if(profile.suspended){err("This account is suspended. Please contact support.");return;}
-    if(profile.phone && profile.phone!==p){err("This username is already linked to a different phone number. Contact support.");return;}
   }
-  const go=$id("go"); if(go) go.disabled=true;
+  if(!window.koraOriginalGo){err("The login form could not start. Refresh the page and try again.");return;}
+  if(!isRegister && username){
+    const profile=readLocalDb().users?.[username];
+    if(profile && profile.pin!==window.hash(username+($id("p")?.value||""))){err("Username or PIN is not correct.");return;}
+    if(profile?.suspended){err("This account is suspended. Please contact support.");return;}
+  }
+  if(go)go.disabled=true;
   try{
-    if(!verifier){
-      verifier=new RecaptchaVerifier(auth,"recaptcha-container",{size:"invisible",callback:()=>{}});
-      await verifier.render();
-    }
+    if(!verifier){verifier=new RecaptchaVerifier(auth,"recaptcha-container",{size:"invisible",callback:()=>{}});await verifier.render();}
     confirmation=await signInWithPhoneNumber(auth,p,verifier);
     const code=prompt("Enter the 6-digit SMS verification code sent to "+p+":");
-    if(!code || !/^\d{6}$/.test(code.trim())) throw new Error("Enter the 6-digit verification code.");
+    if(!code||!/^[0-9]{6}$/.test(code.trim()))throw new Error("Enter the 6-digit verification code.");
     await confirmation.confirm(code.trim());
-    const existing=(()=>{try{return JSON.parse(localStorage.getItem("kora-connect")||"{}").users?.[username]}catch(_){return null}})();
-    if(existing?.phone && existing.phone!==p){throw new Error("This username is already linked to a different phone number. Contact support.");}
-    // Run the original login/register logic, retaining its PIN checks and all existing screens.
-    window.koraOriginalGo();
+    // Pull this account's cloud data after Firebase authentication, so a new device can resolve it.
+    await startCloudSync(auth.currentUser);
+    let db=readLocalDb();
+    if(isRegister){
+      const chosen=prompt("Phone verified. Choose your username (3–20 letters, numbers, dots or underscores):");
+      if(!chosen)throw new Error("Choose a username to finish registration.");
+      username=chosen.trim().toLowerCase();
+      if(!/^[a-z0-9_.]{3,20}$/.test(username))throw new Error("Username needs 3 to 20 letters, numbers, dots or underscores.");
+      db=readLocalDb();
+      if(db.users?.[username])throw new Error("That username is already taken. Try another.");
+      $id("u").value=username;
+      if($id("em"))$id("em").value="";
+      window.koraOriginalGo();
+    }else{
+      // If the user typed a phone number, resolve the matching username from synced profiles.
+      if(!username)username=findUserByPhone(p)||"";
+      if(!username)throw new Error("No account is registered with this phone number. Choose Create account to register.");
+      db=readLocalDb();
+      const profile=db.users?.[username];
+      if(!profile)throw new Error("Account data could not be found. Please try again after syncing.");
+      if(profile.pin!==window.hash(username+($id("p")?.value||"")))throw new Error("Username or PIN is not correct.");
+      if(profile.suspended)throw new Error("This account is suspended. Please contact support.");
+      $id("u").value=username;
+      window.koraOriginalGo();
+    }
     setTimeout(()=>{
       try{
-        const db=JSON.parse(localStorage.getItem("kora-connect")||"{}");
-        // Only attach the verified number after the original username/PIN login succeeded.
-        if(db.session===username && db.users && db.users[username]){
-          db.users[username].phone=p;
-          localStorage.setItem("kora-connect",JSON.stringify(db));
-          set(ref(rtdb,"shared/kora-connect"),db).catch(e=>console.error("Profile sync failed:",e));
+        const latest=readLocalDb();
+        if(latest.session===username&&latest.users?.[username]){
+          latest.users[username].phone=p;
+          localStorage.setItem("kora-connect",JSON.stringify(latest));
+          set(ref(rtdb,"shared/kora-connect"),latest).catch(e=>console.error("Profile sync failed:",e));
         }
       }catch(e){console.error(e);}
       startCloudSync(auth.currentUser);
-    },150);
+    },200);
   }catch(e){
     console.error(e);
     err(e.code==="auth/invalid-phone-number"?"That phone number is invalid.":e.code==="auth/too-many-requests"?"Too many attempts. Please wait and try again.":(e.message||"Phone verification failed. Please try again."));
     try{if(verifier){await verifier.clear();verifier=null;}}catch(_){}
-  }finally{if(go) go.disabled=false;}
+  }finally{if(go)go.disabled=false;}
 }
 
 const goButton=$id("go");
@@ -912,13 +947,6 @@ if(goButton) goButton.addEventListener("click", e=>{e.preventDefault();e.stopImm
 // Make the phone field mandatory and make the PIN an additional account check.
 const pinLabel=$id("plab"); if(pinLabel) pinLabel.textContent="4-digit PIN";
 
-// Pre-fill Matthew's supplied phone number when his existing username is entered.
-const usernameField=$id("u"), phoneField=$id("phone");
-if(usernameField && phoneField){
-  usernameField.addEventListener("input",()=>{
-    if(usernameField.value.trim().toLowerCase()==="matthew") phoneField.value="+254725603634";
-  });
-}
 </script>
 </body>
 </html>
